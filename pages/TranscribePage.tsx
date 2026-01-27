@@ -1,9 +1,10 @@
+/// <reference lib="dom" />
 import React, { useState, useCallback, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate } from 'react-router-dom';
 import { 
   Upload, Link as LinkIcon, Mic, Settings, FileVideo, 
-  CheckCircle, Loader2, AlertCircle, Play, FileAudio
+  CheckCircle, Loader2, AlertCircle, FileAudio
 } from 'lucide-react';
 import { createTask, TranscriptionTask } from '../services/taskService';
 import { 
@@ -75,8 +76,8 @@ export const TranscribePage: React.FC = () => {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
-      'audio/*': ['.mp3', '.wav', '.m4a', '.ogg', '.flac'],
-      'video/*': ['.mp4', '.webm', '.mov', '.mkv']
+      'audio/*': CONFIG.SUPPORTED_AUDIO,
+      'video/*': CONFIG.SUPPORTED_VIDEO
     },
     maxFiles: 1,
     maxSize: CONFIG.MAX_FILE_SIZE_MB * 1024 * 1024,
@@ -91,22 +92,31 @@ export const TranscribePage: React.FC = () => {
     setIsProcessing(true);
     setProgress(0);
     setError(null);
-    setStatusText("Инициализация...");
+    setStatusText("Подключение к серверу...");
 
     try {
-      let resultText = '';
-      const taskId = "task_" + Date.now();
-      const taskTitle = activeTab === 'upload' ? uploadedFile!.name : platformInfo?.name || linkUrl;
-      const taskSource = activeTab === 'upload' ? uploadedFile!.name : linkUrl;
+      // Preliminary task creation (optimistic UI)
+      // Note: Real ID comes from backend, but we use a temp one or handle the flow differently.
+      // In this flow, we wait for backend to give us an ID inside the service call, 
+      // but to show "My Tasks" correctly, we need to know the ID.
+      // We will rely on the service to return the ID once started.
 
-      // --- EXECUTE TRANSCRIPTION ---
+      const taskSettings = {
+          language: settings.language,
+          includeTimestamps: settings.enableTimestamps,
+          includeSpeakers: settings.enableDiarization
+      };
+
+      let taskId: string;
+
       if (activeTab === 'upload' && uploadedFile) {
-        resultText = await transcribeFile(uploadedFile, (p, s) => {
+        // This function now returns the Task ID after submission and polling starts
+        taskId = await transcribeFile(uploadedFile, taskSettings, (p, s) => {
           setProgress(p);
           setStatusText(s);
         });
       } else if (activeTab === 'link' && linkUrl) {
-        resultText = await transcribeFromUrl(linkUrl, (p, s) => {
+        taskId = await transcribeFromUrl(linkUrl, taskSettings, (p, s) => {
           setProgress(p);
           setStatusText(s);
         });
@@ -114,29 +124,35 @@ export const TranscribePage: React.FC = () => {
         throw new Error('Не выбран источник');
       }
 
-      // Create Success Task
-      const newTask: TranscriptionTask = {
+      // Once we have a task ID (meaning it's created on backend), we can redirect
+      // The service layer has already updated the local task store via `updateTask`
+      // We just need to make sure the initial task record exists in local store
+      
+      // We'll create a local record now if it wasn't fully synced yet, ensuring we have metadata
+      const taskTitle = activeTab === 'upload' ? uploadedFile!.name : platformInfo?.name || linkUrl;
+      const taskSource = activeTab === 'upload' ? uploadedFile!.name : linkUrl;
+      
+      createTask({
         id: taskId,
         type: activeTab === 'upload' ? 'file' : 'link',
         title: taskTitle,
         source: taskSource,
-        status: 'completed',
+        status: 'completed', // If we are here, polling finished
         progress: 100,
-        result: resultText,
-        createdAt: Date.now(),
+        result: '', // Will be loaded from storage/backend on result page
+        createdAt: new Date().toISOString(),
         settings: {
           language: settings.language,
           timestamps: settings.enableTimestamps,
           diarization: settings.enableDiarization
         }
-      };
+      });
 
-      createTask(newTask);
       navigate(`/tasks/${taskId}`);
 
     } catch (err: any) {
       console.error(err);
-      setError(err.message || 'Произошла непредвиденная ошибка');
+      setError(err.message || 'Ошибка подключения к серверу обработки.');
       setProgress(0);
     } finally {
       setIsProcessing(false);
@@ -163,10 +179,10 @@ export const TranscribePage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2 text-white">
             <Mic className="w-6 h-6 text-blue-500" />
-            Профессиональная транскрибация
+            Боевой Режим: TranscribeFlow
           </h1>
           <p className="text-slate-400 mt-1">
-            Поддерживаются файлы до 2GB и популярные видеоплатформы.
+            Серверная обработка файлов до 2GB и любых ссылок (YouTube, VK, RuTube).
           </p>
         </div>
 
@@ -234,7 +250,7 @@ export const TranscribePage: React.FC = () => {
                   </p>
                   <p className="text-slate-400 mb-4">или нажмите для выбора</p>
                   <div className="flex gap-2 justify-center flex-wrap opacity-60">
-                      {['MP3', 'MP4', 'WAV', 'M4A', 'MKV', 'FLAC'].map(ext => (
+                      {['MP3', 'MP4', 'WAV', 'MKV', 'MOV'].map(ext => (
                           <span key={ext} className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-400 border border-slate-700">{ext}</span>
                       ))}
                   </div>
@@ -254,7 +270,7 @@ export const TranscribePage: React.FC = () => {
                 type="url"
                 value={linkUrl}
                 onChange={(e) => setLinkUrl(e.target.value)}
-                placeholder="https://youtube.com/watch?v=..."
+                placeholder="https://youtube.com/watch?v=... или https://vk.com/video..."
                 className="w-full pl-12 pr-4 py-4 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
               />
             </div>
@@ -273,9 +289,9 @@ export const TranscribePage: React.FC = () => {
                         </div>
                         <div className="text-sm mt-0.5">
                             {platformInfo.platform !== 'unknown' ? (
-                                <span className="text-slate-300">Платформа определена, готова к обработке.</span>
+                                <span className="text-slate-300">Платформа определена. Сервер загрузит и обработает контент.</span>
                             ) : (
-                                <span className="text-red-300">Неподдерживаемая ссылка. Попробуйте загрузить файл напрямую.</span>
+                                <span className="text-red-300">Неподдерживаемая ссылка или формат.</span>
                             )}
                         </div>
                     </div>
@@ -305,7 +321,7 @@ export const TranscribePage: React.FC = () => {
               <label className="block text-sm text-slate-400 mb-2">Основной язык</label>
               <select
                 value={settings.language}
-                onChange={(e) => setSettings({...settings, language: e.target.value as any})}
+                onChange={(e) => setSettings({...settings, language: (e.target as HTMLSelectElement).value as any})}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-blue-500"
               >
                 <option value="auto">🌐 Автоопределение (RU/EN)</option>
@@ -319,7 +335,7 @@ export const TranscribePage: React.FC = () => {
                 <input
                     type="checkbox"
                     checked={settings.enableTimestamps}
-                    onChange={(e) => setSettings({...settings, enableTimestamps: e.target.checked})}
+                    onChange={(e) => setSettings({...settings, enableTimestamps: (e.target as HTMLInputElement).checked})}
                     className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
                 />
                 <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Включить таймкоды</span>
@@ -329,7 +345,7 @@ export const TranscribePage: React.FC = () => {
                 <input
                     type="checkbox"
                     checked={settings.enableDiarization}
-                    onChange={(e) => setSettings({...settings, enableDiarization: e.target.checked})}
+                    onChange={(e) => setSettings({...settings, enableDiarization: (e.target as HTMLInputElement).checked})}
                     className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
                 />
                 <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Разделение спикеров (Diarization)</span>
@@ -353,7 +369,7 @@ export const TranscribePage: React.FC = () => {
                 <input
                   type="checkbox"
                   checked={agreedToTerms}
-                  onChange={(e) => setAgreedToTerms(e.target.checked)}
+                  onChange={(e) => setAgreedToTerms((e.target as HTMLInputElement).checked)}
                   className="mt-1 w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
                 <span className="text-slate-400 text-sm select-none">

@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import { GoogleGenAI, GenerateContentResponse, Modality } from "@google/genai";
 
 // Lazy initialization to prevent runtime crash if process is undefined at module load time

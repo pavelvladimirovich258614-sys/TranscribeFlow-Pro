@@ -16,7 +16,8 @@
     "react-router-dom": "^7.13.0",
     "react-dropzone": "^14.3.8",
     "@ffmpeg/ffmpeg": "0.12.10",
-    "@ffmpeg/util": "0.12.1"
+    "@ffmpeg/util": "0.12.1",
+    "dom": "^0.0.3"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

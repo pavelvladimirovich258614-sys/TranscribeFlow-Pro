@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import React, { useState, useRef, useEffect } from 'react';
 import { Message, MessageRole } from '../types';
 import { sendChatMessage } from '../services/geminiService';

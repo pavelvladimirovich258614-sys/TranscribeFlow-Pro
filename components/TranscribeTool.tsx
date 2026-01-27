@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { 
@@ -445,7 +446,7 @@ const TranscribeTool: React.FC = () => {
                          <div className="flex gap-4">
                             <select
                                 value={settings.language}
-                                onChange={(e) => setSettings({...settings, language: e.target.value as any})}
+                                onChange={(e) => setSettings({...settings, language: (e.target as HTMLSelectElement).value as any})}
                                 className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500"
                             >
                                 <option value="auto">🌐 Язык: Авто</option>
@@ -457,7 +458,7 @@ const TranscribeTool: React.FC = () => {
                                 <input
                                     type="checkbox"
                                     checked={settings.enableTimestamps}
-                                    onChange={(e) => setSettings({...settings, enableTimestamps: e.target.checked})}
+                                    onChange={(e) => setSettings({...settings, enableTimestamps: (e.target as HTMLInputElement).checked})}
                                     className="rounded border-slate-600 bg-slate-800 text-blue-500"
                                 />
                                 Таймкоды
@@ -467,7 +468,7 @@ const TranscribeTool: React.FC = () => {
                                 <input
                                     type="checkbox"
                                     checked={settings.enableDiarization}
-                                    onChange={(e) => setSettings({...settings, enableDiarization: e.target.checked})}
+                                    onChange={(e) => setSettings({...settings, enableDiarization: (e.target as HTMLInputElement).checked})}
                                     className="rounded border-slate-600 bg-slate-800 text-blue-500"
                                 />
                                 Спикеры
@@ -480,7 +481,7 @@ const TranscribeTool: React.FC = () => {
                             <input
                                 type="checkbox"
                                 checked={agreedToTerms}
-                                onChange={(e) => setAgreedToTerms(e.target.checked)}
+                                onChange={(e) => setAgreedToTerms((e.target as HTMLInputElement).checked)}
                                 className="mt-0.5 rounded border-slate-600 bg-slate-800 text-blue-500"
                             />
                             <span className="text-xs text-slate-500">Подтверждаю права на контент для обработки API.</span>

@@ -3,10 +3,18 @@ export interface TranscriptionTask {
   type: 'file' | 'link';
   title: string;
   source: string; // Filename or URL
-  status: 'pending' | 'processing' | 'completed' | 'failed';
+  status: 'pending' | 'downloading' | 'extracting' | 'transcribing' | 'processing' | 'completed' | 'failed';
   progress: number;
+  message?: string; // Status message from backend
   result?: string;
-  createdAt: number;
+  createdAt: string; // ISO String
+  error?: string;
+  metadata?: {
+    duration?: number;
+    platform?: string;
+    language?: string;
+    [key: string]: any;
+  };
   settings: {
     language: string;
     timestamps: boolean;
@@ -28,8 +36,11 @@ export const getTaskById = (id: string): TranscriptionTask | undefined => {
 
 export const createTask = (task: TranscriptionTask) => {
   const tasks = getTasks();
-  tasks.unshift(task); // Add to top
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+  // Avoid duplicates
+  if (!tasks.find(t => t.id === task.id)) {
+    tasks.unshift(task);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+  }
 };
 
 export const updateTask = (id: string, updates: Partial<TranscriptionTask>) => {
@@ -46,13 +57,3 @@ export const deleteTask = (id: string) => {
   const newTasks = tasks.filter(t => t.id !== id);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(newTasks));
 };
-
-export const MOCK_RESULT_TEXT = `Привет! Это демонстрация работы сервиса TranscribeFlow.
-
-Наш сервис позволяет автоматически расшифровывать аудио и видео файлы с высокой точностью. Мы поддерживаем русский и английский языки.
-
-Вы можете загружать файлы напрямую или вставлять ссылки с популярных платформ: YouTube, RuTube, Дзен, Google Drive и Яндекс Диск.
-
-После обработки вы получите чистый текст с пунктуацией, разбитый на абзацы. Результат можно скачать в форматах TXT, DOCX или PDF.
-
-Спасибо за использование TranscribeFlow!`;

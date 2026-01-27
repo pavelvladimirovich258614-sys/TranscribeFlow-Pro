@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Lock, User, Eye, EyeOff, Loader2, AlertCircle } from 'lucide-react';
