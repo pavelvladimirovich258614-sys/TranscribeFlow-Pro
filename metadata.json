@@ -1,0 +1,7 @@
+{
+  "name": "TranscribeFlow AI",
+  "description": "A professional AI-powered media suite featuring advanced transcription, smart chat with thinking capabilities, and text-to-speech generation.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
