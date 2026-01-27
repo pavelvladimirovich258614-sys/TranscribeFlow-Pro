@@ -2,7 +2,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Message, MessageRole } from '../types';
 import { sendChatMessage } from '../services/geminiService';
-import { BrainCircuit, Sparkles } from 'lucide-react';
+import { BrainCircuit, Sparkles, Cpu, Search, Layers, Zap } from 'lucide-react';
+
+const THINKING_STEPS = [
+  "Analyzing request context...",
+  "Retrieving relevant knowledge...",
+  "Formulating reasoning chains...",
+  "Evaluating logical consistency...",
+  "Synthesizing final response..."
+];
 
 const ChatInterface: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([
@@ -11,6 +19,7 @@ const ChatInterface: React.FC = () => {
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isThinkingMode, setIsThinkingMode] = useState(false);
+  const [thinkingStepIndex, setThinkingStepIndex] = useState(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
@@ -19,7 +28,19 @@ const ChatInterface: React.FC = () => {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+  }, [messages, isLoading, thinkingStepIndex]);
+
+  // Cycle through thinking steps when loading in thinking mode
+  useEffect(() => {
+    let interval: any;
+    if (isLoading && isThinkingMode) {
+      setThinkingStepIndex(0);
+      interval = setInterval(() => {
+        setThinkingStepIndex((prev) => (prev + 1) % THINKING_STEPS.length);
+      }, 1500);
+    }
+    return () => clearInterval(interval);
+  }, [isLoading, isThinkingMode]);
 
   const handleSendMessage = async () => {
     if (!inputValue.trim()) return;
@@ -75,10 +96,27 @@ const ChatInterface: React.FC = () => {
 
   return (
     <div className={`flex flex-col h-full bg-slate-900 rounded-2xl border shadow-xl overflow-hidden transition-colors duration-500 ${isThinkingMode ? 'border-indigo-500/30' : 'border-slate-800'}`}>
+      <style>{`
+        @keyframes indeterminate-bar {
+          0% { left: -35%; right: 100%; }
+          60% { left: 100%; right: -90%; }
+          100% { left: 100%; right: -90%; }
+        }
+        .animate-indeterminate-bar {
+          position: absolute;
+          top: 0;
+          left: 0;
+          bottom: 0;
+          background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.8), transparent);
+          width: 50%;
+          animation: indeterminate-bar 2s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite;
+        }
+      `}</style>
+
       {/* Header */}
       <div className="p-4 border-b border-slate-800 bg-slate-900/50 flex justify-between items-center backdrop-blur-sm sticky top-0 z-10">
         <div className="flex items-center gap-2">
-            <div className={`p-2 rounded-lg ${isThinkingMode ? 'bg-indigo-500/20 text-indigo-400' : 'bg-blue-500/20 text-blue-400'}`}>
+            <div className={`p-2 rounded-lg transition-colors duration-300 ${isThinkingMode ? 'bg-indigo-500/20 text-indigo-400' : 'bg-blue-500/20 text-blue-400'}`}>
                 {isThinkingMode ? <BrainCircuit className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
             </div>
             <div>
@@ -134,25 +172,58 @@ const ChatInterface: React.FC = () => {
             </div>
           </div>
         ))}
+        
         {isLoading && (
-            <div className="flex justify-start animate-fade-in">
-                <div className={`rounded-2xl rounded-bl-none px-4 py-3 border flex items-center space-x-3 ${
-                    isThinkingMode 
-                    ? 'bg-indigo-900/20 border-indigo-500/30 text-indigo-300' 
-                    : 'bg-slate-800 border-slate-700 text-slate-300'
-                }`}>
-                    {isThinkingMode && (
-                        <div className="flex items-center gap-2 border-r border-indigo-500/30 pr-3 mr-1">
-                            <BrainCircuit className="w-4 h-4 animate-pulse" />
-                            <span className="text-xs font-mono font-medium">THINKING (32k)</span>
+            <div className="flex justify-start w-full animate-fade-in">
+                {isThinkingMode ? (
+                    /* Sophisticated Thinking Indicator */
+                    <div className="relative overflow-hidden rounded-2xl rounded-bl-none border border-indigo-500/30 bg-slate-900/80 p-5 max-w-[80%] shadow-lg backdrop-blur-sm group">
+                        {/* Background Gradient Pulse */}
+                        <div className="absolute inset-0 bg-gradient-to-br from-indigo-500/5 via-purple-500/5 to-transparent animate-pulse" />
+                        
+                        <div className="relative z-10 flex flex-col gap-3">
+                            <div className="flex items-center gap-2.5 text-indigo-400">
+                                <div className="relative">
+                                    <BrainCircuit className="w-5 h-5 relative z-10" />
+                                    <div className="absolute inset-0 bg-indigo-500 blur-md opacity-40 animate-pulse"></div>
+                                </div>
+                                <span className="text-xs font-bold tracking-wider uppercase text-indigo-300">Reasoning Engine</span>
+                            </div>
+                            
+                            <div className="flex items-center gap-3">
+                                <div className="h-4 w-0.5 bg-indigo-500/50 rounded-full"></div>
+                                <span className="font-mono text-xs text-slate-300 transition-opacity duration-300 min-w-[200px]">
+                                    {THINKING_STEPS[thinkingStepIndex]}
+                                </span>
+                            </div>
+
+                            {/* High-tech Progress Bar */}
+                            <div className="mt-1 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden relative border border-slate-700/50">
+                                <div className="animate-indeterminate-bar rounded-full" />
+                            </div>
+                            
+                            <div className="flex justify-between items-center text-[10px] text-slate-500 font-mono mt-1">
+                                <div className="flex gap-2">
+                                    <span className="flex items-center gap-1"><Cpu className="w-3 h-3" /> 32k CTX</span>
+                                    <span className="flex items-center gap-1"><Layers className="w-3 h-3" /> Deep</span>
+                                </div>
+                                <span className="flex items-center gap-1 animate-pulse text-indigo-400/70"><Zap className="w-3 h-3" /> Processing</span>
+                            </div>
                         </div>
-                    )}
-                    <div className="flex space-x-1.5 py-1">
-                        <div className="w-1.5 h-1.5 bg-current rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                        <div className="w-1.5 h-1.5 bg-current rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                        <div className="w-1.5 h-1.5 bg-current rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
                     </div>
-                </div>
+                ) : (
+                    /* Standard Typing Indicator */
+                    <div className="bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-none px-4 py-3 flex items-center gap-3 shadow-sm">
+                        <div className="bg-blue-500/20 p-1.5 rounded-full">
+                            <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                        </div>
+                        <div className="flex space-x-1.5 items-center h-4">
+                            <div className="w-2 h-2 bg-blue-400/80 rounded-full animate-bounce [animation-delay:-0.32s]"></div>
+                            <div className="w-2 h-2 bg-blue-400/80 rounded-full animate-bounce [animation-delay:-0.16s]"></div>
+                            <div className="w-2 h-2 bg-blue-400/80 rounded-full animate-bounce"></div>
+                        </div>
+                    </div>
+                )}
             </div>
         )}
         <div ref={messagesEndRef} />
