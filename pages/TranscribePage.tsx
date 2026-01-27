@@ -1,194 +1,23 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate } from 'react-router-dom';
 import { 
   Upload, Link as LinkIcon, Mic, Settings, FileVideo, 
-  CheckCircle, Loader2, AlertCircle, Play 
+  CheckCircle, Loader2, AlertCircle, Play, FileAudio
 } from 'lucide-react';
 import { createTask, TranscriptionTask } from '../services/taskService';
+import { 
+  transcribeFile, 
+  transcribeFromUrl, 
+  detectPlatform, 
+  PlatformInfo 
+} from '../services/transcriptionService';
+import { CONFIG } from '../config';
 
-// --- Google Speech API Config ---
-const GOOGLE_SPEECH_API_KEY = 'AIzaSyCLVBS70qZVMxTYrp00ofbUbOe7YiQR4x4';
-
-// --- Types ---
 interface TranscriptionSettings {
   language: 'auto' | 'ru' | 'en';
   enableTimestamps: boolean;
   enableDiarization: boolean;
-}
-
-interface UploadedFile {
-  file: File;
-}
-
-const SUPPORTED_PLATFORMS = [
-  { name: 'YouTube', icon: '▶️', domain: 'youtube.com' },
-  { name: 'RuTube', icon: '📺', domain: 'rutube.ru' },
-  { name: 'Дзен', icon: '📰', domain: 'dzen.ru' },
-  { name: 'Google Drive', icon: '📁', domain: 'drive.google.com' },
-  { name: 'Яндекс Диск', icon: '📂', domain: 'disk.yandex.ru' },
-  { name: 'VK Video', icon: '🎬', domain: 'vk.com' },
-];
-
-const MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
-
-// --- Helper Functions for Audio Processing ---
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const base64 = result.split(',')[1];
-      resolve(base64);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-function sliceAudioBuffer(buffer: AudioBuffer, begin: number, end: number, context: AudioContext): AudioBuffer {
-  const rate = buffer.sampleRate;
-  const startOffset = Math.floor(rate * begin);
-  const endOffset = Math.floor(rate * end);
-  const frameCount = endOffset - startOffset;
-  
-  // Create mono buffer for Speech API (cheaper, standard)
-  const newBuffer = context.createBuffer(1, frameCount, rate);
-  const channelData = buffer.getChannelData(0); // Use first channel
-  const newChannelData = newBuffer.getChannelData(0);
-  
-  for (let i = 0; i < frameCount; i++) {
-      newChannelData[i] = channelData[startOffset + i];
-  }
-  
-  return newBuffer;
-}
-
-function bufferToWav(abuffer: AudioBuffer) {
-  const numOfChan = abuffer.numberOfChannels;
-  const length = abuffer.length * numOfChan * 2 + 44;
-  const buffer = new ArrayBuffer(length);
-  const view = new DataView(buffer);
-  const channels = [];
-  let i;
-  let sample;
-  let offset = 0;
-  let pos = 0;
-
-  // write WAVE header
-  setUint32(0x46464952);                         // "RIFF"
-  setUint32(length - 8);                         // file length - 8
-  setUint32(0x45564157);                         // "WAVE"
-
-  setUint32(0x20746d66);                         // "fmt " chunk
-  setUint32(16);                                 // length = 16
-  setUint16(1);                                  // PCM (uncompressed)
-  setUint16(numOfChan);
-  setUint32(abuffer.sampleRate);
-  setUint32(abuffer.sampleRate * 2 * numOfChan); // avg. bytes/sec
-  setUint16(numOfChan * 2);                      // block-align
-  setUint16(16);                                 // 16-bit (hardcoded in this example)
-
-  setUint32(0x61746164);                         // "data" - chunk
-  setUint32(length - pos - 4);                   // chunk length
-
-  for(i = 0; i < abuffer.numberOfChannels; i++)
-    channels.push(abuffer.getChannelData(i));
-
-  while(pos < abuffer.length) {
-    for(i = 0; i < numOfChan; i++) {
-      sample = Math.max(-1, Math.min(1, channels[i][pos])); 
-      sample = (0.5 + sample < 0 ? sample * 32768 : sample * 32767)|0; 
-      view.setInt16(44 + offset, sample, true);
-      offset += 2;
-    }
-    pos++;
-  }
-
-  return new Blob([buffer], {type: "audio/wav"});
-
-  function setUint16(data: any) {
-    view.setUint16(pos, data, true);
-    pos += 2;
-  }
-
-  function setUint32(data: any) {
-    view.setUint32(pos, data, true);
-    pos += 4;
-  }
-}
-
-// --- Main Transcribe Logic ---
-
-async function transcribeWithGoogle(
-  file: File, 
-  settings: TranscriptionSettings,
-  onStatusUpdate: (status: string) => void
-): Promise<string> {
-  onStatusUpdate('Декодирование аудио...');
-  
-  const arrayBuffer = await file.arrayBuffer();
-  const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-  const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-  const CHUNK_DURATION = 50; // Google Speech Sync API limit is ~60s
-  const totalDuration = audioBuffer.duration;
-  const chunksCount = Math.ceil(totalDuration / CHUNK_DURATION);
-  let fullTranscript = '';
-
-  const languageCode = settings.language === 'ru' ? 'ru-RU' : settings.language === 'en' ? 'en-US' : 'ru-RU';
-
-  for (let i = 0; i < chunksCount; i++) {
-    onStatusUpdate(`Распознавание: Часть ${i + 1} из ${chunksCount}...`);
-    
-    const start = i * CHUNK_DURATION;
-    const end = Math.min((i + 1) * CHUNK_DURATION, totalDuration);
-    
-    const chunkBuffer = sliceAudioBuffer(audioBuffer, start, end, audioContext);
-    const wavBlob = bufferToWav(chunkBuffer);
-    const base64 = await blobToBase64(wavBlob);
-
-    try {
-      const response = await fetch(
-        `https://speech.googleapis.com/v1/speech:recognize?key=${GOOGLE_SPEECH_API_KEY}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            config: {
-              encoding: 'LINEAR16',
-              sampleRateHertz: chunkBuffer.sampleRate,
-              languageCode: languageCode,
-              enableAutomaticPunctuation: true,
-              model: 'default'
-            },
-            audio: {
-              content: base64
-            }
-          })
-        }
-      );
-
-      const data = await response.json();
-      
-      if (data.error) {
-        console.error('Google API Error:', data.error);
-        throw new Error(data.error.message);
-      }
-
-      const chunkTranscript = data.results
-        ?.map((r: any) => r.alternatives[0]?.transcript)
-        .join(' ') || '';
-      
-      fullTranscript += chunkTranscript + ' ';
-    } catch (e) {
-      console.error(`Error processing chunk ${i}:`, e);
-      fullTranscript += ` [Ошибка распознавания части ${i+1}] `;
-    }
-  }
-
-  return fullTranscript.trim() || 'Текст не распознан.';
 }
 
 export const TranscribePage: React.FC = () => {
@@ -196,32 +25,50 @@ export const TranscribePage: React.FC = () => {
   
   // State
   const [activeTab, setActiveTab] = useState<'upload' | 'link'>('upload');
-  const [uploadedFile, setUploadedFile] = useState<UploadedFile | null>(null);
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [linkUrl, setLinkUrl] = useState('');
-  const [linkPreview, setLinkPreview] = useState<{title: string; duration: string} | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
-  const [isValidatingLink, setIsValidatingLink] = useState(false);
+  const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
+  
   const [settings, setSettings] = useState<TranscriptionSettings>({
     language: 'auto',
     enableTimestamps: false,
     enableDiarization: false,
   });
   const [agreedToTerms, setAgreedToTerms] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [statusText, setStatusText] = useState('Создание задачи...');
+  
+  // Processing State
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [statusText, setStatusText] = useState('');
+  const [error, setError] = useState<string | null>(null);
 
-  const linkTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Reset state on tab change
+  useEffect(() => {
+    setError(null);
+    setProgress(0);
+    setStatusText('');
+  }, [activeTab]);
+
+  // Platform Detection
+  useEffect(() => {
+    if (linkUrl.trim()) {
+      setPlatformInfo(detectPlatform(linkUrl));
+    } else {
+      setPlatformInfo(null);
+    }
+  }, [linkUrl]);
 
   // Drag & Drop
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0];
     if (file) {
-      if (file.size > MAX_FILE_SIZE) {
-        alert('Файл слишком большой. Максимальный размер: 2 GB');
+      if (file.size > CONFIG.MAX_FILE_SIZE_MB * 1024 * 1024) {
+        alert(`Файл слишком большой. Максимум: ${CONFIG.MAX_FILE_SIZE_MB} MB`);
         return;
       }
-      setUploadedFile({ file });
+      setUploadedFile(file);
       setActiveTab('upload');
+      setError(null);
     }
   }, []);
 
@@ -229,54 +76,11 @@ export const TranscribePage: React.FC = () => {
     onDrop,
     accept: {
       'audio/*': ['.mp3', '.wav', '.m4a', '.ogg', '.flac'],
-      'video/*': ['.mp4', '.webm', '.mov']
+      'video/*': ['.mp4', '.webm', '.mov', '.mkv']
     },
     maxFiles: 1,
-    maxSize: MAX_FILE_SIZE,
+    maxSize: CONFIG.MAX_FILE_SIZE_MB * 1024 * 1024,
   });
-
-  // Link Validation
-  const validateLink = async (url: string) => {
-    if (!url.trim()) {
-      setLinkPreview(null);
-      setLinkError(null);
-      return;
-    }
-
-    setIsValidatingLink(true);
-    setLinkError(null);
-    setLinkPreview(null);
-
-    // Mock validation logic
-    setTimeout(() => {
-        try {
-            const urlObj = new URL(url);
-            const isSupported = SUPPORTED_PLATFORMS.some(p => 
-                urlObj.hostname.includes(p.domain)
-            ) || /\.(mp3|mp4|m4a|wav|webm|ogg)$/i.test(urlObj.pathname);
-
-            if (!isSupported) {
-                setLinkError('Платформа не поддерживается. Используйте YouTube, RuTube или прямую ссылку.');
-            } else {
-                setLinkPreview({
-                    title: "Видео по ссылке",
-                    duration: "--:--"
-                });
-            }
-        } catch (e) {
-            setLinkError('Некорректный URL');
-        } finally {
-            setIsValidatingLink(false);
-        }
-    }, 800);
-  };
-
-  const handleLinkChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const url = e.target.value;
-    setLinkUrl(url);
-    if (linkTimeoutRef.current) clearTimeout(linkTimeoutRef.current);
-    linkTimeoutRef.current = setTimeout(() => validateLink(url), 500);
-  };
 
   const handleSubmit = async () => {
     if (!agreedToTerms) {
@@ -284,35 +88,39 @@ export const TranscribePage: React.FC = () => {
       return;
     }
 
-    setIsSubmitting(true);
-    setStatusText("Подготовка...");
+    setIsProcessing(true);
+    setProgress(0);
+    setError(null);
+    setStatusText("Инициализация...");
 
     try {
-      const taskId = "task_" + Date.now();
       let resultText = '';
+      const taskId = "task_" + Date.now();
+      const taskTitle = activeTab === 'upload' ? uploadedFile!.name : platformInfo?.name || linkUrl;
+      const taskSource = activeTab === 'upload' ? uploadedFile!.name : linkUrl;
 
-      // Real transcription for File
+      // --- EXECUTE TRANSCRIPTION ---
       if (activeTab === 'upload' && uploadedFile) {
-        setStatusText("Обработка аудио...");
-        resultText = await transcribeWithGoogle(
-          uploadedFile.file, 
-          settings,
-          (s) => setStatusText(s)
-        );
-      } 
-      // Fallback for Link (still mock as we can't fetch YouTube from browser easily without backend)
-      else if (activeTab === 'link') {
-        setStatusText("Обработка ссылки...");
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        resultText = "Транскрибация по ссылке YouTube требует серверной части для скачивания аудио. В этой демо-версии реальная транскрибация доступна только при загрузке файлов (используется Google Speech-to-Text).";
+        resultText = await transcribeFile(uploadedFile, (p, s) => {
+          setProgress(p);
+          setStatusText(s);
+        });
+      } else if (activeTab === 'link' && linkUrl) {
+        resultText = await transcribeFromUrl(linkUrl, (p, s) => {
+          setProgress(p);
+          setStatusText(s);
+        });
+      } else {
+        throw new Error('Не выбран источник');
       }
 
+      // Create Success Task
       const newTask: TranscriptionTask = {
         id: taskId,
         type: activeTab === 'upload' ? 'file' : 'link',
-        title: activeTab === 'upload' ? uploadedFile!.file.name : (linkPreview?.title || linkUrl),
-        source: activeTab === 'upload' ? uploadedFile!.file.name : linkUrl,
-        status: 'completed', // Immediately completed for this demo flow
+        title: taskTitle,
+        source: taskSource,
+        status: 'completed',
         progress: 100,
         result: resultText,
         createdAt: Date.now(),
@@ -326,11 +134,12 @@ export const TranscribePage: React.FC = () => {
       createTask(newTask);
       navigate(`/tasks/${taskId}`);
 
-    } catch (error: any) {
-      console.error(error);
-      alert(`Ошибка транскрибации: ${error.message}`);
+    } catch (err: any) {
+      console.error(err);
+      setError(err.message || 'Произошла непредвиденная ошибка');
+      setProgress(0);
     } finally {
-      setIsSubmitting(false);
+      setIsProcessing(false);
     }
   };
 
@@ -343,20 +152,21 @@ export const TranscribePage: React.FC = () => {
 
   const canSubmit = agreedToTerms && (
     (activeTab === 'upload' && uploadedFile) ||
-    (activeTab === 'link' && linkUrl && linkPreview && !linkError)
+    (activeTab === 'link' && linkUrl && platformInfo && platformInfo.platform !== 'unknown')
   );
 
   return (
     <div className="min-h-full">
-      <div className="max-w-4xl mx-auto space-y-8">
+      <div className="max-w-4xl mx-auto space-y-8 animate-fade-in">
+        
         {/* Header */}
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2 text-white">
             <Mic className="w-6 h-6 text-blue-500" />
-            Транскрибация
+            Профессиональная транскрибация
           </h1>
           <p className="text-slate-400 mt-1">
-            Загрузите файл для реальной транскрибации через Google Cloud Speech API
+            Поддерживаются файлы до 2GB и популярные видеоплатформы.
           </p>
         </div>
 
@@ -391,7 +201,7 @@ export const TranscribePage: React.FC = () => {
           <div className="animate-fade-in">
             <div
               {...getRootProps()}
-              className={`border-2 border-dashed rounded-2xl p-12 text-center cursor-pointer transition-colors ${
+              className={`border-2 border-dashed rounded-2xl p-12 text-center cursor-pointer transition-colors relative overflow-hidden ${
                 isDragActive 
                   ? 'border-blue-500 bg-blue-500/10' 
                   : 'border-slate-700 hover:border-slate-500 bg-slate-800/30'
@@ -400,20 +210,20 @@ export const TranscribePage: React.FC = () => {
               <input {...getInputProps()} />
               
               {uploadedFile ? (
-                <div className="flex flex-col items-center">
-                  <div className="w-16 h-16 bg-green-500/20 rounded-2xl flex items-center justify-center mb-4 text-green-400">
-                    <FileVideo className="w-8 h-8" />
+                <div className="flex flex-col items-center relative z-10">
+                  <div className="w-16 h-16 bg-blue-500/20 rounded-2xl flex items-center justify-center mb-4 text-blue-400 border border-blue-500/30">
+                    {uploadedFile.type.startsWith('video') ? <FileVideo className="w-8 h-8" /> : <FileAudio className="w-8 h-8"/>}
                   </div>
-                  <p className="text-lg font-medium text-white">{uploadedFile.file.name}</p>
-                  <p className="text-slate-400 mt-1">{formatFileSize(uploadedFile.file.size)}</p>
+                  <p className="text-lg font-medium text-white">{uploadedFile.name}</p>
+                  <p className="text-slate-400 mt-1 font-mono text-sm">{formatFileSize(uploadedFile.size)}</p>
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
                       setUploadedFile(null);
                     }}
-                    className="mt-4 text-red-400 hover:text-red-300 text-sm hover:underline"
+                    className="mt-4 px-3 py-1 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-full text-sm transition-colors border border-red-500/20"
                   >
-                    Удалить и выбрать другой
+                    Удалить
                   </button>
                 </div>
               ) : (
@@ -423,12 +233,12 @@ export const TranscribePage: React.FC = () => {
                     {isDragActive ? 'Отпустите файл здесь' : 'Перетащите файл сюда'}
                   </p>
                   <p className="text-slate-400 mb-4">или нажмите для выбора</p>
-                  <div className="flex gap-2 justify-center flex-wrap">
-                      {['MP3', 'MP4', 'WAV', 'M4A', 'OGG', 'FLAC'].map(ext => (
-                          <span key={ext} className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-500">{ext}</span>
+                  <div className="flex gap-2 justify-center flex-wrap opacity-60">
+                      {['MP3', 'MP4', 'WAV', 'M4A', 'MKV', 'FLAC'].map(ext => (
+                          <span key={ext} className="px-2 py-1 bg-slate-800 rounded text-xs text-slate-400 border border-slate-700">{ext}</span>
                       ))}
                   </div>
-                  <p className="text-xs text-slate-600 mt-4">Максимум 2 GB</p>
+                  <p className="text-xs text-slate-600 mt-4">До {CONFIG.MAX_FILE_SIZE_MB} MB</p>
                 </>
               )}
             </div>
@@ -437,59 +247,53 @@ export const TranscribePage: React.FC = () => {
 
         {/* Link Tab */}
         {activeTab === 'link' && (
-          <div className="animate-fade-in">
-            <div className="bg-slate-800/50 rounded-2xl p-6 border border-slate-700">
-              <div className="relative">
-                <LinkIcon className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-slate-400" />
-                <input
-                  type="url"
-                  value={linkUrl}
-                  onChange={handleLinkChange}
-                  placeholder="https://youtube.com/watch?v=..."
-                  className="w-full pl-12 pr-12 py-4 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                />
-                {isValidatingLink && (
-                  <Loader2 className="absolute right-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-blue-400 animate-spin" />
-                )}
-                {linkPreview && !isValidatingLink && (
-                  <CheckCircle className="absolute right-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-green-400" />
-                )}
-                {linkError && !isValidatingLink && (
-                  <AlertCircle className="absolute right-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-red-400" />
-                )}
-              </div>
+          <div className="animate-fade-in space-y-4">
+            <div className="relative">
+              <LinkIcon className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-slate-400" />
+              <input
+                type="url"
+                value={linkUrl}
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder="https://youtube.com/watch?v=..."
+                className="w-full pl-12 pr-4 py-4 bg-slate-900 border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+              />
+            </div>
 
-              {linkPreview && (
-                <div className="mt-4 p-4 bg-slate-800 rounded-xl flex items-center gap-4 border border-slate-700">
-                  <div className="w-12 h-12 bg-blue-900/30 rounded-lg flex items-center justify-center text-blue-400">
-                    <Play className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <p className="font-medium text-white">{linkPreview.title}</p>
-                    <p className="text-sm text-slate-400">Длительность: {linkPreview.duration}</p>
-                  </div>
-                </div>
-              )}
-
-              <div className="mt-6">
-                <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">Поддерживаемые платформы</p>
-                <div className="flex flex-wrap gap-2">
-                  {SUPPORTED_PLATFORMS.map((platform) => (
-                    <div
-                      key={platform.domain}
-                      className="flex items-center gap-2 px-3 py-2 bg-slate-800 rounded-lg text-xs text-slate-300 border border-slate-700"
-                    >
-                      <span>{platform.icon}</span>
-                      <span>{platform.name}</span>
+            {platformInfo && (
+                <div className={`p-4 rounded-xl flex items-center gap-4 border transition-colors ${
+                    platformInfo.platform !== 'unknown' 
+                    ? 'bg-blue-900/20 border-blue-500/30' 
+                    : 'bg-red-900/10 border-red-500/20'
+                }`}>
+                    <div className="text-3xl">{platformInfo.icon}</div>
+                    <div>
+                        <div className="font-bold text-white flex items-center gap-2">
+                            {platformInfo.name}
+                            {platformInfo.platform !== 'unknown' && <CheckCircle className="w-4 h-4 text-blue-400" />}
+                        </div>
+                        <div className="text-sm mt-0.5">
+                            {platformInfo.platform !== 'unknown' ? (
+                                <span className="text-slate-300">Платформа определена, готова к обработке.</span>
+                            ) : (
+                                <span className="text-red-300">Неподдерживаемая ссылка. Попробуйте загрузить файл напрямую.</span>
+                            )}
+                        </div>
                     </div>
-                  ))}
                 </div>
-              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 text-xs text-slate-500 pt-2">
+                <span>Поддерживаются:</span>
+                <span className="text-slate-300">🎬 YouTube</span>
+                <span className="text-slate-300">📺 RuTube</span>
+                <span className="text-slate-300">🎯 Дзен</span>
+                <span className="text-slate-300">📱 VK</span>
+                <span className="text-slate-300">📁 Google/Yandex</span>
             </div>
           </div>
         )}
 
-        {/* Settings */}
+        {/* Settings Block */}
         <div className="bg-slate-800/30 rounded-2xl p-6 border border-slate-800">
           <div className="flex items-center gap-2 mb-4 text-slate-300 font-medium">
             <Settings className="w-5 h-5" />
@@ -498,13 +302,13 @@ export const TranscribePage: React.FC = () => {
           
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
-              <label className="block text-sm text-slate-400 mb-2">Язык аудио</label>
+              <label className="block text-sm text-slate-400 mb-2">Основной язык</label>
               <select
                 value={settings.language}
                 onChange={(e) => setSettings({...settings, language: e.target.value as any})}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-blue-500"
               >
-                <option value="auto">🌐 Автоопределение (RU)</option>
+                <option value="auto">🌐 Автоопределение (RU/EN)</option>
                 <option value="ru">🇷🇺 Русский</option>
                 <option value="en">🇬🇧 Английский</option>
               </select>
@@ -512,71 +316,84 @@ export const TranscribePage: React.FC = () => {
 
             <div className="space-y-4 pt-1">
               <label className="flex items-center gap-3 cursor-pointer group">
-                <div className="relative flex items-center">
-                    <input
-                        type="checkbox"
-                        checked={settings.enableTimestamps}
-                        onChange={(e) => setSettings({...settings, enableTimestamps: e.target.checked})}
-                        className="peer sr-only"
-                    />
-                    <div className="w-10 h-6 bg-slate-700 rounded-full peer-checked:bg-blue-600 transition-colors"></div>
-                    <div className="absolute left-1 top-1 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
-                </div>
-                <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Добавить таймкоды (Google)</span>
+                <input
+                    type="checkbox"
+                    checked={settings.enableTimestamps}
+                    onChange={(e) => setSettings({...settings, enableTimestamps: e.target.checked})}
+                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
+                />
+                <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Включить таймкоды</span>
               </label>
 
               <label className="flex items-center gap-3 cursor-pointer group">
-                <div className="relative flex items-center">
-                    <input
-                        type="checkbox"
-                        checked={settings.enableDiarization}
-                        onChange={(e) => setSettings({...settings, enableDiarization: e.target.checked})}
-                        className="peer sr-only"
-                    />
-                    <div className="w-10 h-6 bg-slate-700 rounded-full peer-checked:bg-blue-600 transition-colors"></div>
-                    <div className="absolute left-1 top-1 w-4 h-4 bg-white rounded-full transition-transform peer-checked:translate-x-4"></div>
-                </div>
-                <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Разделить по спикерам (Beta)</span>
+                <input
+                    type="checkbox"
+                    checked={settings.enableDiarization}
+                    onChange={(e) => setSettings({...settings, enableDiarization: e.target.checked})}
+                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500"
+                />
+                <span className="text-slate-300 text-sm group-hover:text-white transition-colors">Разделение спикеров (Diarization)</span>
               </label>
             </div>
           </div>
         </div>
 
-        {/* Action */}
-        <div>
-          <label className="flex items-start gap-3 mb-6 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={agreedToTerms}
-              onChange={(e) => setAgreedToTerms(e.target.checked)}
-              className="mt-1 w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-blue-500 focus:ring-offset-0"
-            />
-            <span className="text-slate-400 text-sm">
-              Я подтверждаю, что имею права на транскрибацию данного контента.
-            </span>
-          </label>
+        {/* Error Message */}
+        {error && (
+            <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex items-start gap-3 text-red-300">
+                <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                <div className="text-sm whitespace-pre-wrap">{error}</div>
+            </div>
+        )}
 
-          <button
-            onClick={handleSubmit}
-            disabled={!canSubmit || isSubmitting}
-            className={`w-full py-4 rounded-xl font-bold text-lg flex items-center justify-center gap-2 transition-all ${
-              canSubmit && !isSubmitting
-                ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-500/25'
-                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-            }`}
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-5 h-5 animate-spin" />
-                {statusText}
-              </>
-            ) : (
-              <>
+        {/* Action Button & Progress */}
+        <div className="space-y-4">
+          {!isProcessing && (
+              <label className="flex items-start gap-3 cursor-pointer pl-1">
+                <input
+                  type="checkbox"
+                  checked={agreedToTerms}
+                  onChange={(e) => setAgreedToTerms(e.target.checked)}
+                  className="mt-1 w-4 h-4 rounded border-slate-600 bg-slate-800 text-blue-500"
+                />
+                <span className="text-slate-400 text-sm select-none">
+                  Я подтверждаю права на обработку этого контента.
+                </span>
+              </label>
+          )}
+
+          {isProcessing ? (
+             <div className="bg-slate-800 border border-slate-700 rounded-xl p-6 shadow-xl relative overflow-hidden">
+                <div className="flex justify-between mb-2 z-10 relative">
+                    <span className="text-blue-400 font-medium flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {statusText}
+                    </span>
+                    <span className="text-white font-bold">{Math.round(progress)}%</span>
+                </div>
+                <div className="w-full bg-slate-700 rounded-full h-2.5 overflow-hidden z-10 relative">
+                    <div
+                    className="bg-blue-500 h-full rounded-full transition-all duration-300 ease-out"
+                    style={{ width: `${progress}%` }}
+                    />
+                </div>
+                {/* Background pulse effect */}
+                <div className="absolute inset-0 bg-blue-500/5 animate-pulse z-0"></div>
+             </div>
+          ) : (
+             <button
+                onClick={handleSubmit}
+                disabled={!canSubmit}
+                className={`w-full py-4 rounded-xl font-bold text-lg flex items-center justify-center gap-2 transition-all ${
+                canSubmit
+                    ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-500/25'
+                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                }`}
+            >
                 <Mic className="w-5 h-5" />
                 Начать транскрибацию
-              </>
-            )}
-          </button>
+            </button>
+          )}
         </div>
       </div>
     </div>

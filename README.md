@@ -1,20 +1,35 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# TranscribeFlow 🎙️
 
-# Run and deploy your AI Studio app
+**Сервис автоматической транскрибации аудио и видео**
 
-This contains everything you need to run your app locally.
+Превращайте речь в текст с помощью современных технологий распознавания речи. Загружайте файлы или вставляйте ссылки — получайте точный текст с пунктуацией.
 
-View your app in AI Studio: https://ai.studio/apps/drive/1w1dWoKcXdfHEs2oMKIBZy7kElimzK810
+## ✨ Возможности
 
-## Run Locally
+- **Загрузка файлов** — MP3, MP4, WAV, M4A, WEBM, OGG, FLAC (до 2 GB)
+- **Ссылки** — YouTube, RuTube, Дзен, Google Drive, Яндекс.Диск, VK Video
+- **Языки** — русский и английский с автоопределением
+- **Умная обработка** — автоматическая пунктуация, разбивка на абзацы
+- **Экспорт** — TXT, DOCX, PDF
+- **AI-ассистент** — встроенный чат для работы с текстом
+- **Синтез речи** — озвучивание текста
 
-**Prerequisites:**  Node.js
+## 🛠️ Технологии
 
+- React + TypeScript
+- Tailwind CSS
+- Google Cloud Speech-to-Text API
+- Web Speech API
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## 🚀 Быстрый старт
+
+```bash
+git clone https://github.com/YOUR_USERNAME/TranscribeFlow.git
+cd TranscribeFlow
+npm install
+npm run dev
+```
+
+## 📝 Лицензия
+
+MIT

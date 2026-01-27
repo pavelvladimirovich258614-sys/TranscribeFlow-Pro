@@ -14,7 +14,9 @@
     "@google/genai": "^1.38.0",
     "lucide-react": "^0.563.0",
     "react-router-dom": "^7.13.0",
-    "react-dropzone": "^14.3.8"
+    "react-dropzone": "^14.3.8",
+    "@ffmpeg/ffmpeg": "0.12.10",
+    "@ffmpeg/util": "0.12.1"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
